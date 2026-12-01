@@ -1,7 +1,8 @@
 import decimal
+from datetime import timedelta
 
 from django.core.exceptions import ValidationError
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator
 from django.db import models
 from phonenumber_field.modelfields import PhoneNumberField
 
@@ -48,23 +49,26 @@ class TourPlan(models.Model):
 
     max_children = models.PositiveIntegerField(default=0, null=True, blank=True)
     price_child = models.DecimalField(max_digits=10, decimal_places=2, default=0)
-    child_age_min = models.PositiveIntegerField(default=3)
-    child_age_max = models.PositiveIntegerField(default=17)
+    child_age_min = models.PositiveIntegerField(default=0)
+    child_age_max = models.PositiveIntegerField(default=0)
 
     max_infants = models.PositiveIntegerField(default=0, null=True, blank=True)
     price_infant = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     infant_age_min = models.PositiveIntegerField(default=0)
-    infant_age_max = models.PositiveIntegerField(default=2)
+    infant_age_max = models.PositiveIntegerField(default=0)
 
     max_youth = models.PositiveIntegerField(default=0, null=True, blank=True)
     price_youth = models.DecimalField(max_digits=10, decimal_places=2, default=0)
-    youth_age_min = models.PositiveIntegerField(default=18)
-    youth_age_max = models.PositiveIntegerField(default=25)
+    youth_age_min = models.PositiveIntegerField(default=0)
+    youth_age_max = models.PositiveIntegerField(default=0)
 
     max_student_eu = models.PositiveIntegerField(default=0, null=True, blank=True)
     price_student_eu = models.DecimalField(max_digits=10, decimal_places=2, default=0)
-    student_eu_age_min = models.PositiveIntegerField(default=18)
-    student_eu_age_max = models.PositiveIntegerField(default=30)
+    student_eu_age_min = models.PositiveIntegerField(default=0)
+    student_eu_age_max = models.PositiveIntegerField(default=0)
+    contact_person_name = models.CharField(max_length=255, blank=True, default="")
+    contact_person_whatsapp = models.CharField(max_length=32, blank=True, default="")
+    contact_person_email = models.EmailField(blank=True, default="")
     free_cancellation = models.BooleanField(default=True)
     pickup_included = models.BooleanField(default=True)
 
@@ -119,9 +123,9 @@ class TimeSlot(models.Model):
     )
     start_time = models.TimeField()
     end_time = models.TimeField(null=True, blank=True)
-    available_adults = models.PositiveIntegerField()
-    available_children = models.PositiveIntegerField()
-    available_infants = models.PositiveIntegerField()
+    available_adults = models.PositiveIntegerField(default=0)
+    available_children = models.PositiveIntegerField(default=0)
+    available_infants = models.PositiveIntegerField(default=0)
     available_youth = models.PositiveIntegerField(default=0)
     available_student_eu = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
@@ -141,7 +145,6 @@ class TimeSlot(models.Model):
             and self.available_children >= children
             and self.available_infants >= infants
             and self.available_youth >= youth
-            and self.available_student_eu >= student_eu
         )
 
 
@@ -155,12 +158,13 @@ class CartItem(models.Model):
     time_slot = models.ForeignKey(
         TimeSlot, on_delete=models.CASCADE, related_name="cart_items"
     )
-    num_adults = models.PositiveIntegerField(validators=[MinValueValidator(1)])
-    num_children = models.PositiveIntegerField(default=0)
-    num_infants = models.PositiveIntegerField(default=0)
+    num_adults = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(5)])
+    num_children = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(5)])
+    num_infants = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(5)])
     item_price = models.DecimalField(max_digits=10, decimal_places=2)
-    num_youth = models.PositiveIntegerField(default=0)
+    num_youth = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(5)])
     num_student_eu = models.PositiveIntegerField(default=0)
+    inventory_reserved = models.BooleanField(default=False, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -176,23 +180,16 @@ class CartItem(models.Model):
             + self.num_children * self.tour_plan.price_child
             + self.num_infants * self.tour_plan.price_infant
             + self.num_youth * self.tour_plan.price_youth
-            + self.num_student_eu * self.tour_plan.price_student_eu
         )
         return total
 
     def clean(self):
-        if self.num_adults > self.tour_plan.max_adults:
-            raise ValidationError(
-                f"Number of adults exceeds maximum allowed ({self.tour_plan.max_adults})"
-            )
-        if self.num_children > self.tour_plan.max_children:
-            raise ValidationError(
-                f"Number of children exceeds maximum allowed ({self.tour_plan.max_children})"
-            )
-        if self.num_infants > self.tour_plan.max_infants:
-            raise ValidationError(
-                f"Number of infants exceeds maximum allowed ({self.tour_plan.max_infants})"
-            )
+        if not any((self.num_adults, self.num_children, self.num_infants, self.num_youth)):
+            raise ValidationError("Select at least one ticket.")
+
+    @property
+    def expires_at(self):
+        return self.created_at + timedelta(minutes=30)
 
     def save(self, *args, **kwargs):
         self.item_price = self.calculate_item_price()
@@ -201,11 +198,9 @@ class CartItem(models.Model):
 
 class Booking(models.Model):
     STATUS_CHOICES = [
-        ("open", "Open"),
-        ("in_review", "In Review"),
-        ("accepted", "Accepted"),
+        ("processing", "Processing"),
+        ("confirmed", "Confirmed"),
         ("cancelled", "Cancelled"),
-        ("completed", "Completed"),
     ]
 
     user_type = models.CharField(
@@ -234,8 +229,8 @@ class Booking(models.Model):
     total_price = models.DecimalField(
         max_digits=10, decimal_places=2, default=decimal.Decimal(0)
     )
-    traveler_details = models.JSONField(default=[])
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="open")
+    traveler_details = models.JSONField(default=list)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="processing")
     cancelled_reason = models.TextField(null=True, blank=True)
     booked_by_admin = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -255,10 +250,10 @@ class BookingItem(models.Model):
     time_slot = models.ForeignKey(
         TimeSlot, on_delete=models.CASCADE, related_name="booking_items"
     )
-    num_adults = models.PositiveIntegerField(validators=[MinValueValidator(1)])
-    num_children = models.PositiveIntegerField(default=0)
-    num_infants = models.PositiveIntegerField(default=0)
-    num_youth = models.PositiveIntegerField(default=0)
+    num_adults = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(5)])
+    num_children = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(5)])
+    num_infants = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(5)])
+    num_youth = models.PositiveIntegerField(default=0, validators=[MaxValueValidator(5)])
     num_student_eu = models.PositiveIntegerField(default=0)
     item_price = models.DecimalField(max_digits=10, decimal_places=2, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -273,12 +268,10 @@ class BookingItem(models.Model):
             + self.num_children * self.tour_plan.price_child
             + self.num_infants * self.tour_plan.price_infant
             + self.num_youth * self.tour_plan.price_youth
-            + self.num_student_eu * self.tour_plan.price_student_eu
         )
 
     def save(self, *args, **kwargs):
-        if not self.item_price:
-            self.item_price = self.calculate_item_price()
+        self.item_price = self.calculate_item_price()
         super().save(*args, **kwargs)
 
 
@@ -312,3 +305,6 @@ class Contact(models.Model):
     cancelled_reason = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+from .blog_models import Blog  # noqa: E402, F401

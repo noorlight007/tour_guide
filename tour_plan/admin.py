@@ -1,5 +1,6 @@
 from django.contrib import admin
 
+from .blog_models import Blog
 from .models import (
     Booking,
     BookingItem,
@@ -161,3 +162,11 @@ class BookingItemAdmin(admin.ModelAdmin):
 admin.site.register(Image)
 admin.site.register(Notice)
 admin.site.register(Contact)
+
+
+@admin.register(Blog)
+class BlogAdmin(admin.ModelAdmin):
+    list_display = ["title", "author", "category", "is_published", "published_at"]
+    list_filter = ["is_published", "category"]
+    search_fields = ["title", "excerpt", "content", "author"]
+    readonly_fields = ["published_at", "created_at", "updated_at"]

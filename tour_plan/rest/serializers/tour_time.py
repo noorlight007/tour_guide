@@ -11,3 +11,4 @@ class TimeSlotSerializer(serializers.ModelSerializer):
         model = TimeSlot
         fields = "__all__"
         read_only_fields = ("tour_date", "end_time")
+        extra_kwargs = {"available_student_eu": {"required": False}}

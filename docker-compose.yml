@@ -24,7 +24,7 @@ services:
     env_file:
       - .env
     ports:
-      - "8000:8000"       # expose to host so server Nginx can proxy to it
+      - "127.0.0.1:8000:8000"  # only host nginx may forward trusted HTTPS headers
     volumes:
       - static_volume:/app/static
       - media_volume:/app/media
@@ -34,6 +34,22 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     entrypoint: ["sh", "/app/docker-entrypoint.sh"]
+
+  # ── Expire abandoned cart holds every minute ────────────────────────────────
+  cart_expiry:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      web:
+        condition: service_started
+    entrypoint: ["sh", "/app/docker-entrypoint-cart-expiry.sh"]
 
   # ── Celery Worker ───────────────────────────────────────────────────────────
   celery_worker:

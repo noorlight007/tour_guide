@@ -250,16 +250,16 @@ class BookingContactTests(TestCase):
 
     def test_legacy_status_patch_does_not_require_contact_backfill(self):
         booking = Booking.objects.create(user=self.customer)
-        self.client.force_authenticate(user=self.customer)
+        self.client.force_authenticate(user=self.admin)
 
         response = self.client.patch(
             reverse("booking-detail", args=[booking.pk]),
-            {"status": "accepted"},
+            {"status": "confirmed"},
             format="json",
         )
 
         self.assertEqual(response.status_code, 200, response.data)
         booking.refresh_from_db()
-        self.assertEqual(booking.status, "accepted")
+        self.assertEqual(booking.status, "confirmed")
         self.assertEqual(booking.email, "")
         self.assertFalse(booking.whatsapp)

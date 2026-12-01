@@ -1,4 +1,3 @@
-import decimal
 import json
 import logging
 import re
@@ -7,13 +6,14 @@ import threading
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
-from django.db.models import Sum
 from django.template.loader import render_to_string
 from phonenumber_field.serializerfields import PhoneNumberField
 from rest_framework import serializers
 
 from core.models import GuestUser, User
-from tour_plan.models import Booking, BookingItem, CartItem, TimeSlot
+from tour_plan import inventory
+from tour_plan.models import Booking, BookingItem
+from tour_plan.permissions import IsAdmin
 from tour_plan.rest.serializers.tour_plan import TourPlanSerializer
 from tour_plan.rest.serializers.tour_time import TimeSlotSerializer
 
@@ -50,7 +50,7 @@ def _format_travelers(raw):
 def _build_booking_email_context(booking):
     items = BookingItem.objects.filter(booking=booking).select_related(
         "tour_plan", "time_slot"
-    )
+    ).order_by("id")
 
     item_rows = []
     for item in items:
@@ -61,7 +61,6 @@ def _build_booking_email_context(booking):
                 ("Children", item.num_children),
                 ("Youth", item.num_youth),
                 ("Infants", item.num_infants),
-                ("EU students", item.num_student_eu),
             )
             if count
         ]
@@ -133,117 +132,58 @@ class BookingItemSerializer(serializers.ModelSerializer):
     class Meta:
         model = BookingItem
         fields = "__all__"
-        read_only_fields = ["id", "booking"]
+        read_only_fields = ["id", "booking", "tour_plan", "time_slot", "item_price"]
 
     def validate(self, attrs):
-        instance = self.instance
-        if not instance:
-            return attrs
-        new_adults = attrs.get("num_adults", instance.num_adults)
-        new_children = attrs.get("num_children", instance.num_children)
-        new_infants = attrs.get("num_infants", instance.num_infants)
-        new_youth = attrs.get("num_youth", instance.num_youth)
-        new_student_eu = attrs.get("num_student_eu", instance.num_student_eu)
-        diff_adults = new_adults - instance.num_adults
-        diff_children = new_children - instance.num_children
-        diff_infants = new_infants - instance.num_infants
-        diff_youth = new_youth - instance.num_youth
-        diff_student_eu = new_student_eu - instance.num_student_eu
-
-        time_slot = instance.time_slot
-        if (
-            (diff_adults > 0 and time_slot.available_adults < diff_adults)
-            or (diff_children > 0 and time_slot.available_children < diff_children)
-            or (diff_infants > 0 and time_slot.available_infants < diff_infants)
-            or (diff_youth > 0 and time_slot.available_youth < diff_youth)
-            or (
-                diff_student_eu > 0 and time_slot.available_student_eu < diff_student_eu
-            )
-        ):
-            raise serializers.ValidationError(
-                "Not enough availability in selected time slot."
-            )
-
+        inventory.validate_counts(attrs, instance=self.instance)
         return attrs
 
     def update(self, instance, validated_data):
-        with transaction.atomic():
-            time_slot = TimeSlot.objects.select_for_update().get(
-                id=instance.time_slot.id
-            )
-            new_adults = validated_data.get("num_adults", instance.num_adults)
-            new_children = validated_data.get("num_children", instance.num_children)
-            new_infants = validated_data.get("num_infants", instance.num_infants)
-            new_youth = validated_data.get("num_youth", instance.num_youth)
-            new_student_eu = validated_data.get(
-                "num_student_eu", instance.num_student_eu
-            )
-            diff_adults = new_adults - instance.num_adults
-            diff_children = new_children - instance.num_children
-            diff_infants = new_infants - instance.num_infants
-            diff_youth = new_youth - instance.num_youth
-            diff_student_eu = new_student_eu - instance.num_student_eu
-
-            if not time_slot.has_availability(
-                adults=max(diff_adults, 0),
-                children=max(diff_children, 0),
-                infants=max(diff_infants, 0),
-                youth=max(diff_youth, 0),
-                student_eu=max(diff_student_eu, 0),
-            ):
-                raise serializers.ValidationError(
-                    "Not enough availability in selected time slot."
-                )
-
-            time_slot.available_adults -= diff_adults
-            time_slot.available_children -= diff_children
-            time_slot.available_infants -= diff_infants
-            time_slot.available_youth -= diff_youth
-            time_slot.available_student_eu -= diff_student_eu
-
-            time_slot.save()
-
-            counts_changed = any(
-                difference != 0
-                for difference in (
-                    diff_adults,
-                    diff_children,
-                    diff_infants,
-                    diff_youth,
-                    diff_student_eu,
-                )
-            )
-            if counts_changed:
-                instance.num_adults = new_adults
-                instance.num_children = new_children
-                instance.num_infants = new_infants
-                instance.num_youth = new_youth
-                instance.num_student_eu = new_student_eu
-                validated_data["item_price"] = instance.calculate_item_price()
-
-            instance = super().update(instance, validated_data)
-            if counts_changed or "item_price" in validated_data:
-                booking = Booking.objects.select_for_update().get(
-                    id=instance.booking_id
-                )
-                booking.total_price = booking.booking_items.aggregate(
-                    total=Sum("item_price")
-                )["total"] or decimal.Decimal(0)
-                booking.save(update_fields=["total_price", "updated_at"])
-            return instance
+        return inventory.update_booking_item(instance, validated_data)
 
 
 class BookingItemCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = BookingItem
         fields = "__all__"
-        read_only_fields = ["id", "booking"]
+        read_only_fields = ["id", "booking", "item_price"]
+
+    def validate(self, attrs):
+        inventory.validate_counts(attrs)
+        return attrs
+
+
+class AdminBookingItemCreateSerializer(BookingItemCreateSerializer):
+    booking = serializers.PrimaryKeyRelatedField(queryset=Booking.objects.all())
+
+    class Meta(BookingItemCreateSerializer.Meta):
+        read_only_fields = ["id", "item_price"]
+
+    def create(self, validated_data):
+        booking = validated_data.pop("booking")
+        return inventory.create_booking_item(booking, validated_data)
+
+
+class BookingStatusField(serializers.ChoiceField):
+    # Accept the dashboard's previous mapping during rollout, and always return
+    # the canonical status stored by the model.
+    aliases = {
+        "open": "processing",
+        "in_review": "processing",
+        "accepted": "confirmed",
+        "completed": "confirmed",
+    }
+
+    def to_internal_value(self, data):
+        if isinstance(data, str):
+            data = self.aliases.get(data, data)
+        return super().to_internal_value(data)
 
 
 class BookingSerializer(serializers.ModelSerializer):
     items = serializers.SerializerMethodField()
     cart_item_ids = serializers.ListField(
-        child=serializers.IntegerField(), write_only=True, required=False
+        child=serializers.IntegerField(min_value=1), write_only=True, required=False
     )
     full_name = serializers.CharField(write_only=True, required=False)
     email = serializers.EmailField(required=True, max_length=254)
@@ -259,156 +199,90 @@ class BookingSerializer(serializers.ModelSerializer):
     class Meta:
         model = Booking
         fields = "__all__"
-        read_only_fields = ["id", "user", "total_price"]
+        read_only_fields = [
+            "id", "user", "guest_user", "user_type", "total_price", "status", "booked_by_admin"
+        ]
 
-    def get_items(self, object):
-        items = BookingItem.objects.filter(booking=object)
-        return BookingItemSerializer(items, many=True).data
+    def get_items(self, obj):
+        return BookingItemSerializer(
+            obj.booking_items.order_by("id"), many=True, context=self.context
+        ).data
 
     def validate_email(self, value):
         return value.lower()
 
     def validate(self, attrs):
-        status = attrs.get("status")
-        cancelled_reason = attrs.get("cancelled_reason")
-
-        if status == "cancelled" and (
-            not cancelled_reason or len(cancelled_reason) <= 0
-        ):
-            raise serializers.ValidationError(
-                {
-                    "cancelled_reason": "Cancelled reason is required when status is cancelled."
-                }
-            )
-
+        request = self.context["request"]
+        is_admin = IsAdmin().has_permission(request, self.context.get("view"))
+        errors = {}
+        if not request.user.is_authenticated or is_admin:
+            for field in ("full_name", "country"):
+                if field not in attrs:
+                    errors[field] = "This field is required."
+        book_now = attrs.get("book_now", bool(attrs.get("single_item")))
+        if book_now:
+            if not attrs.get("single_item"):
+                errors["single_item"] = "This field is required when booking now."
+            if attrs.get("cart_item_ids"):
+                errors["cart_item_ids"] = "Choose either a single item or cart items."
+        else:
+            if attrs.get("single_item"):
+                errors["book_now"] = "Set book_now to true to book a single item."
+            if not request.user.is_authenticated and not attrs.get("cart_item_ids"):
+                errors["cart_item_ids"] = "Choose at least one cart item."
+        if errors:
+            raise serializers.ValidationError(errors)
+        attrs["book_now"] = book_now
         return attrs
 
     def create(self, validated_data):
+        inventory.expire_carts()
         with transaction.atomic():
+            request = self.context["request"]
+            is_admin = IsAdmin().has_permission(request, self.context.get("view"))
             contact_details = {
                 "email": validated_data.pop("email"),
                 "whatsapp": validated_data.pop("whatsapp"),
             }
-            user_type = "guest"
-            is_book_now = validated_data.pop("book_now", None)
+            book_now = validated_data.pop("book_now")
             single_item = validated_data.pop("single_item", None)
-            if self.context["request"].user.is_authenticated:
-                user_type = "user"
-
-            traveler_details = validated_data.pop("traveler_details")
-            if user_type == "user":
-                user = self.context["request"].user
-                if user.role in ["ADMIN", "SUPER_ADMIN"]:
-                    full_name = validated_data.pop("full_name")
-                    email = contact_details["email"]
-                    country = validated_data.pop("country")
-                    phone = validated_data.pop("phone", None)
-                    user = User.objects.filter(email__iexact=email)
-                    if not user.exists():
-                        guest_user = GuestUser.objects.create(
-                            full_name=full_name,
-                            email=email,
-                            country=country,
-                            phone=phone,
-                        )
-                        booking = Booking.objects.create(
-                            guest_user=guest_user,
-                            user_type="guest",
-                            traveler_details=traveler_details,
-                            booked_by_admin=True,
-                            **contact_details,
-                        )
-                    else:
-                        booking = Booking.objects.create(
-                            user=user.first(),
-                            user_type="user",
-                            traveler_details=traveler_details,
-                            booked_by_admin=True,
-                            **contact_details,
-                        )
-                else:
-                    booking = Booking.objects.create(
-                        user=user,
-                        user_type=user_type,
-                        traveler_details=traveler_details,
-                        **contact_details,
-                    )
-                if not is_book_now:
-                    cartitems = CartItem.objects.filter(user=user)
+            cart_item_ids = validated_data.pop("cart_item_ids", None)
+            booking_details = {
+                **contact_details,
+                "traveler_details": validated_data.pop("traveler_details", []),
+                "booked_by_admin": bool(is_admin),
+            }
+            if request.user.is_authenticated and not is_admin:
+                customer = request.user
+                cart_user = customer
+                booking_details.update(user=customer, user_type="user")
             else:
-                full_name = validated_data.pop("full_name")
-                email = contact_details["email"]
-                country = validated_data.pop("country")
-                phone = validated_data.pop("phone", None)
-                user = User.objects.filter(email__iexact=email)
-                if not user.exists():
-                    guest_user = GuestUser.objects.create(
-                        full_name=full_name, email=email, country=country, phone=phone
-                    )
-                    booking = Booking.objects.create(
-                        guest_user=guest_user,
-                        user_type="guest",
-                        traveler_details=traveler_details,
-                        **contact_details,
-                    )
+                customer = User.objects.filter(
+                    email__iexact=contact_details["email"]
+                ).first()
+                # An anonymous checkout still owns guest cart rows even when
+                # its email happens to match an existing account.
+                cart_user = customer if is_admin else None
+                if customer is not None:
+                    booking_details.update(user=customer, user_type="user")
                 else:
-                    booking = Booking.objects.create(
-                        user=user.first(),
-                        user_type="user",
-                        traveler_details=traveler_details,
-                        **contact_details,
+                    guest = GuestUser.objects.create(
+                        full_name=validated_data.pop("full_name"),
+                        email=contact_details["email"],
+                        country=validated_data.pop("country"),
+                        phone=validated_data.pop("phone", None),
                     )
-                if not is_book_now:
-                    cart_item_ids = validated_data.pop("cart_item_ids")
-                    cartitems = CartItem.objects.filter(id__in=cart_item_ids)
-
-            if not is_book_now:
-                total_price = decimal.Decimal(0)
-                order_items_to_create = []
-                for item in cartitems:
-                    item_price = item.calculate_item_price()
-                    total_price += item_price
-                    order_items_to_create.append(
-                        BookingItem(
-                            booking=booking,
-                            tour_plan=item.tour_plan,
-                            time_slot=item.time_slot,
-                            num_adults=item.num_adults,
-                            num_children=item.num_children,
-                            num_infants=item.num_infants,
-                            num_youth=item.num_youth,
-                            num_student_eu=item.num_student_eu,
-                            item_price=item_price,
-                        )
-                    )
-                    item.time_slot.available_adults -= item.num_adults
-                    item.time_slot.available_children -= item.num_children
-                    item.time_slot.available_infants -= item.num_infants
-                    item.time_slot.available_student_eu -= item.num_student_eu
-                    item.time_slot.available_youth -= item.num_youth
-                    item.time_slot.save()
-
-                BookingItem.objects.bulk_create(order_items_to_create)
-                cartitems.delete()
-                booking.total_price = total_price
-                booking.save()
-            else:
-                booking_item = BookingItem.objects.create(
-                    booking=booking, **single_item
-                )
-                booking.total_price = booking_item.item_price
-                booking.save()
-                booking_item.time_slot.available_adults -= booking_item.num_adults
-                booking_item.time_slot.available_children -= booking_item.num_children
-                booking_item.time_slot.available_infants -= booking_item.num_infants
-                booking_item.time_slot.available_student_eu -= (
-                    booking_item.num_student_eu
-                )
-                booking_item.time_slot.available_youth -= booking_item.num_youth
-                booking_item.time_slot.save()
-
-            # Send the notification only after the transaction commits
-            transaction.on_commit(lambda: send_booking_notification(booking.id))
+                    booking_details.update(guest_user=guest, user_type="guest")
+            booking = Booking.objects.create(**booking_details)
+            booking = inventory.checkout_booking(
+                booking,
+                single_item=single_item if book_now else None,
+                cart_item_ids=None if book_now else cart_item_ids,
+                cart_user=cart_user,
+            )
+            transaction.on_commit(
+                lambda booking_id=booking.id: send_booking_notification(booking_id)
+            )
             return booking
 
 
@@ -419,47 +293,29 @@ class BookingItemSerializerForBookinDetails(serializers.ModelSerializer):
     class Meta:
         model = BookingItem
         fields = "__all__"
-        read_only_fields = ["id", "booking", "tour_plan", "time_slot"]
+        read_only_fields = ["id", "booking", "tour_plan", "time_slot", "item_price"]
 
 
 class BookingDetailsSerializer(serializers.ModelSerializer):
     items = serializers.SerializerMethodField()
-    cart_item_ids = serializers.ListField(
-        child=serializers.IntegerField(), write_only=True, required=False
-    )
-    full_name = serializers.CharField(write_only=True, required=False)
     email = serializers.EmailField(required=False, max_length=254)
     whatsapp = PhoneNumberField(required=False)
-    country = serializers.CharField(write_only=True, required=False)
-    phone = serializers.CharField(write_only=True, required=False, allow_blank=True)
-    book_now = serializers.BooleanField(write_only=True, required=False)
-    single_item = BookingItemCreateSerializer(write_only=True, required=False)
+    status = BookingStatusField(choices=Booking.STATUS_CHOICES, required=False)
 
     class Meta:
         model = Booking
         fields = "__all__"
-        read_only_fields = ["id", "user", "total_price"]
+        read_only_fields = [
+            "id", "user", "guest_user", "user_type", "total_price", "booked_by_admin"
+        ]
 
-    def get_items(self, object):
-        items = BookingItem.objects.filter(booking=object)
+    def get_items(self, obj):
         return BookingItemSerializerForBookinDetails(
-            items, many=True, context=self.context
+            obj.booking_items.order_by("id"), many=True, context=self.context
         ).data
 
     def validate_email(self, value):
         return value.lower()
 
-    def validate(self, attrs):
-        status = attrs.get("status")
-        cancelled_reason = attrs.get("cancelled_reason")
-
-        if status == "cancelled" and (
-            not cancelled_reason or len(cancelled_reason) <= 0
-        ):
-            raise serializers.ValidationError(
-                {
-                    "cancelled_reason": "Cancelled reason is required when status is cancelled."
-                }
-            )
-
-        return attrs
+    def update(self, instance, validated_data):
+        return inventory.update_booking(instance, validated_data)
