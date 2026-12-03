@@ -136,6 +136,7 @@ celerybeat.pid
 
 # Environments
 .env
+/media/
 .envrc
 .venv
 env/
