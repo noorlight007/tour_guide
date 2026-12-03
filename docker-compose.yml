@@ -11,7 +11,8 @@ services:
     user: root
     restart: "no"
     volumes:
-      - ${MEDIA_HOST_PATH:-./media}:/app/media
+      - ${MEDIA_HOST_PATH:-/var/www/tour_guide/media}:/app/media
+      - ${STATIC_HOST_PATH:-/var/www/tour_guide/static}:/app/static
     entrypoint: ["sh", "/app/docker-entrypoint-media.sh"]
 
   # ── Django + Gunicorn ───────────────────────────────────────────────────────
@@ -26,8 +27,9 @@ services:
     ports:
       - "127.0.0.1:8000:8000"  # only host nginx may forward trusted HTTPS headers
     volumes:
-      - static_volume:/app/static
-      - ${MEDIA_HOST_PATH:-./media}:/app/media
+      # Host paths so nginx can serve these directly.
+      - ${STATIC_HOST_PATH:-/var/www/tour_guide/static}:/app/static
+      - ${MEDIA_HOST_PATH:-/var/www/tour_guide/media}:/app/media
     depends_on:
       media_init:
         condition: service_completed_successfully
@@ -61,7 +63,7 @@ services:
     env_file:
       - .env
     volumes:
-      - ${MEDIA_HOST_PATH:-./media}:/app/media
+      - ${MEDIA_HOST_PATH:-/var/www/tour_guide/media}:/app/media
     depends_on:
       media_init:
         condition: service_completed_successfully
@@ -80,7 +82,7 @@ services:
       - .env
     volumes:
       - celerybeat_data:/app/celerybeat
-      - ${MEDIA_HOST_PATH:-./media}:/app/media
+      - ${MEDIA_HOST_PATH:-/var/www/tour_guide/media}:/app/media
     depends_on:
       media_init:
         condition: service_completed_successfully
@@ -89,5 +91,4 @@ services:
     entrypoint: ["sh", "/app/docker-entrypoint-celerybeat.sh"]
 
 volumes:
-  static_volume:
   celerybeat_data:
