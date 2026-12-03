@@ -249,6 +249,23 @@ class BlogTests(APITestCase):
         second.refresh_from_db()
         self.assertEqual(second.slug, "another-guide")
 
+    def test_create_accepts_an_explicit_legacy_slug_and_preserves_public_url(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.post(self.list_url, {
+            "title": "New title for an existing article",
+            "slug": "colosseum-tickets-guide",
+            "excerpt": "An existing article restored from the old website.",
+            "content": "The original guide.",
+            "cover_image": self.image_upload(),
+            "is_published": True,
+        }, format="multipart")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["slug"], "colosseum-tickets-guide")
+        self.client.force_authenticate(None)
+        public_response = self.client.get(self.detail_url("colosseum-tickets-guide"))
+        self.assertEqual(public_response.status_code, 200, public_response.data)
+        self.assertEqual(public_response.data["id"], response.data["id"])
+
     def test_numeric_slug_is_available_publicly_and_as_admin_fallback(self):
         blog = self.create_blog(slug="9999999", is_published=True)
 

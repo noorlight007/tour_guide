@@ -83,6 +83,12 @@ class TourPlan(models.Model):
     know_before_you_go = models.JSONField(default=list, blank=True, null=True)
 
     duration_days = models.PositiveIntegerField(null=True, blank=True)
+    duration_hours_min = models.DecimalField(
+        max_digits=4, decimal_places=1, null=True, blank=True
+    )
+    duration_hours_max = models.DecimalField(
+        max_digits=4, decimal_places=1, null=True, blank=True
+    )
     locations = models.ManyToManyField(Location, related_name="tour_plans", blank=True)
     images = models.ManyToManyField(Image, related_name="images_tour", blank=True)
 
@@ -98,6 +104,26 @@ class TourPlan(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class CompanyInfo(models.Model):
+    # A fixed primary key and a database check also enforce the singleton for
+    # scripts and concurrent first saves, rather than relying on the API alone.
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    email = models.EmailField(blank=True, default="")
+    phone = models.CharField(max_length=32, blank=True, default="")
+    facebook = models.URLField(max_length=500, blank=True, default="")
+    instagram = models.URLField(max_length=500, blank=True, default="")
+    tiktok = models.URLField(max_length=500, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(id=1), name="company_info_singleton_id")
+        ]
+
+    def __str__(self):
+        return "Company info"
 
 
 class TourDate(models.Model):

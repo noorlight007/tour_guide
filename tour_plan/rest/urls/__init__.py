@@ -12,4 +12,5 @@ urlpatterns = [
     path("contacts/", include("tour_plan.rest.urls.contacts")),
     path("dashboard/", include("tour_plan.rest.urls.dashboard")),
     path("blog/", include("tour_plan.rest.urls.blog")),
+    path("company-info/", include("tour_plan.rest.urls.company_info")),
 ]

@@ -40,4 +40,5 @@ class InventoryMigrationTests(TransactionTestCase):
             self.assertEqual(Slot.objects.get(pk=slot.pk).available_adults, 3)
             self.assertEqual(Cart.objects.get(pk=carts[0].pk).item_price, 20)
         finally:
-            MigrationExecutor(connection).migrate(after)
+            latest_executor = MigrationExecutor(connection)
+            latest_executor.migrate(latest_executor.loader.graph.leaf_nodes())

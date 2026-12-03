@@ -220,3 +220,66 @@ BOOKING_STATUS_TO_API = {
 The API accepts old status names on updates and filters during rollout, while all
 new responses use canonical status names. Dashboard statistics retain the old
 response keys, with completion and income metrics counting confirmed bookings.
+
+## December hours and Company Info updates (migration 0017)
+
+Deploy the updated image and apply `0017_duration_hours_and_company_info` before
+serving the new API. From the existing production Compose project directory:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.production.yml build web cart_expiry
+docker compose -f docker-compose.yml -f docker-compose.production.yml run --rm --no-deps --entrypoint python web manage.py migrate --noinput
+docker compose -f docker-compose.yml -f docker-compose.production.yml up -d --force-recreate web cart_expiry
+```
+
+If migration 0016 has not been deployed yet, follow its maintenance/backup steps
+above first; it changes inventory accounting. Migration 0017 adds nullable hour
+fields and an empty Company Info table without converting any existing day
+durations or changing tour data.
+
+Tour list/detail responses and writes support `duration_hours_min` and
+`duration_hours_max` as optional numbers with one decimal place (maximum 999.9).
+Each supplied non-null value must be positive; when both bounds are set, the
+minimum cannot exceed the maximum. PATCH checks against the stored counterpart,
+and either field can be cleared with `null`. `duration_days` remains optional and
+unchanged. Existing day values are not hours; set each tour's hour duration in
+the dashboard.
+
+`duration_label` is read-only: examples are `2 - 3 hours`, `1 hour`, and
+`1.5 hours`. It is `null` when either hour bound is unset. The API supports the
+frontend's overlap filters on `GET /api/v1/tour/plan/`:
+
+| Option | Query parameters |
+| --- | --- |
+| Up to 3 hours | `duration_hours_min=0&duration_hours_max=3` |
+| 3–6 hours | `duration_hours_min=3&duration_hours_max=6` |
+| 6+ hours | `duration_hours_min=6` |
+
+Each supplied lower query bound compares against the tour's upper hour bound;
+each supplied upper query bound compares against the tour's lower hour bound.
+Comparisons include the endpoints. Unset compared bounds do not match; tours
+with both hours unset are excluded whenever an hours filter is active. Legacy
+day filters remain available for older clients.
+
+`GET /api/v1/tour/company-info/` is public and returns one object containing
+`email`, `phone`, `facebook`, `instagram`, `tiktok`, and read-only `updated_at`.
+Before the first save, the five values are empty strings and `updated_at` is
+`null`; this read does not create a row. No contact values are prefilled.
+
+`PATCH` on the same endpoint uses exactly the permission required by
+`/api/v1/auth/users/`: the authenticated account must have the `SUPER_ADMIN`
+role. A regular `ADMIN` role or Django staff flag alone is insufficient. JSON
+bodies can contain any subset of the five fields, and `""` clears a value. The
+first successful save creates the single row; later partial saves preserve
+unsupplied fields, including simultaneous saves.
+
+Email must be valid or blank. Phone is free text up to 32 characters. Social
+links must be HTTP(S) URLs up to 500 characters or blank. Invalid or null values
+return field-specific HTTP 400 errors. POST, PUT, and DELETE are not exposed.
+Fill Company Info through Settings after deployment; the website's existing
+60-second cache picks up saved changes without a frontend rebuild.
+
+`free_cancellation` already defaults to `True` and is unchanged. Existing tour
+contacts and blog endpoints remain available. Blog POST accepts an explicit
+`slug` for restoring the old article URLs; no automatic slug replacement occurs
+when a valid explicit slug is provided.
