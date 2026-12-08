@@ -105,7 +105,7 @@ class InventoryConcurrencyTests(TransactionTestCase):
         def set_status(status):
             client = APIClient()
             client.force_authenticate(admin)
-            return client.patch(url, {"status": status}, format="json").status_code
+            return client.patch(url, {"status": status, "cancelled_reason": "Requested" if status == "cancelled" else None}, format="json").status_code
 
         self.assertEqual(self.parallel(lambda: set_status("cancelled"), lambda: set_status("cancelled")), [200, 200])
         self.slot.refresh_from_db()
@@ -113,3 +113,19 @@ class InventoryConcurrencyTests(TransactionTestCase):
         self.assertEqual(self.parallel(lambda: set_status("confirmed"), lambda: set_status("confirmed")), [200, 200])
         self.slot.refresh_from_db()
         self.assertEqual(self.slot.available_adults, 1)
+
+    def test_simultaneous_customer_cancellations_return_tickets_once(self):
+        customer=User.objects.create(username='cancel@example.com',email='cancel@example.com')
+        client=APIClient();client.force_authenticate(customer)
+        with patch('tour_plan.rest.serializers.booking.send_booking_notification'):
+            response=client.post(reverse('booking-list-create'),{'email':customer.email,'whatsapp':'+12025550123','book_now':True,'single_item':self.cart_payload},format='json')
+        self.assertEqual(response.status_code,201,response.data)
+        booking=Booking.objects.get(pk=response.data['id'])
+        item_id=booking.booking_items.get().pk
+        def cancel():
+            client=APIClient();client.force_authenticate(customer)
+            return client.post(reverse('booking-cancel',args=[booking.pk]),{'item_id':item_id,'reason':'Plans changed'},format='json').status_code
+        with patch('tour_plan.rest.serializers.booking.send_booking_notification'):
+            results=self.parallel(cancel,cancel)
+        self.assertEqual(sorted(results),[200,400])
+        self.slot.refresh_from_db();self.assertEqual(self.slot.available_adults,5)

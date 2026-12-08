@@ -10,15 +10,12 @@ class TourDateSerializer(serializers.ModelSerializer):
         read_only_fields = ("tour_plan",)
 
     def validate(self, attrs):
-        request = self.context.get("request")
-        view = self.context.get("view")
-
-        tour_id = view.kwargs.get("tour_id")
-        date = attrs.get("date")
-
-        if TourDate.objects.filter(tour_plan_id=tour_id, date=date).exists():
-            raise serializers.ValidationError(
-                {"date": "This date already exists for this tour."}
-            )
-
+        if 'date' not in attrs:
+            return attrs
+        view = self.context['view']
+        query = TourDate.objects.filter(tour_plan_id=view.kwargs['tour_id'], date=attrs['date'])
+        if self.instance:
+            query = query.exclude(pk=self.instance.pk)
+        if query.exists():
+            raise serializers.ValidationError({'date': ['This date already exists for this tour.']})
         return attrs

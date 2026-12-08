@@ -95,7 +95,7 @@ def _build_booking_email_context(booking):
     }
 
 
-def _send_booking_notification(booking_id):
+def _send_booking_notification(booking_id, cancellation=False):
     """Builds and sends the new-booking email. Never raises."""
     try:
         booking = Booking.objects.get(id=booking_id)
@@ -104,8 +104,13 @@ def _send_booking_notification(booking_id):
         text_body = render_to_string("emails/booking_notification.txt", context)
         html_body = render_to_string("emails/booking_notification.html", context)
 
+        if cancellation:
+            from django.utils.html import format_html
+            details = '\n'.join(f'{item.tour_plan.title}: {item.cancelled_reason}' for item in booking.booking_items.filter(status='cancelled').select_related('tour_plan'))
+            text_body = 'Customer cancellation\n' + details + '\n\n' + text_body
+            html_body = str(format_html('<h2>Customer cancellation</h2><pre>{}</pre>', details)) + html_body
         email = EmailMultiAlternatives(
-            subject=f"New Booking #{booking.id} - {context['customer_name']}",
+            subject=f"{'Booking cancellation' if cancellation else 'New Booking'} #{booking.id} - {context['customer_name']}",
             body=text_body,
             from_email=settings.DEFAULT_FROM_EMAIL,
             to=[settings.BOOKING_NOTIFICATION_EMAIL],
@@ -119,20 +124,21 @@ def _send_booking_notification(booking_id):
         )
 
 
-def send_booking_notification(booking_id):
+def send_booking_notification(booking_id, cancellation=False):
     # Background thread so the API response isn't delayed by SMTP
     threading.Thread(
-        target=_send_booking_notification, args=(booking_id,), daemon=True
+        target=_send_booking_notification, args=(booking_id, cancellation), daemon=True
     ).start()
 
 
 class BookingItemSerializer(serializers.ModelSerializer):
+    tour_plan = TourPlanSerializer(read_only=True)
     time_slot = TimeSlotSerializer(read_only=True)
 
     class Meta:
         model = BookingItem
         fields = "__all__"
-        read_only_fields = ["id", "booking", "tour_plan", "time_slot", "item_price"]
+        read_only_fields = ["id", "booking", "tour_plan", "time_slot", "item_price", "status", "cancelled_reason", "cancelled_at"]
 
     def validate(self, attrs):
         inventory.validate_counts(attrs, instance=self.instance)
@@ -146,7 +152,7 @@ class BookingItemCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = BookingItem
         fields = "__all__"
-        read_only_fields = ["id", "booking", "item_price"]
+        read_only_fields = ["id", "booking", "item_price", "status", "cancelled_reason", "cancelled_at"]
 
     def validate(self, attrs):
         inventory.validate_counts(attrs)
@@ -157,7 +163,7 @@ class AdminBookingItemCreateSerializer(BookingItemCreateSerializer):
     booking = serializers.PrimaryKeyRelatedField(queryset=Booking.objects.all())
 
     class Meta(BookingItemCreateSerializer.Meta):
-        read_only_fields = ["id", "item_price"]
+        read_only_fields = ["id", "item_price", "status", "cancelled_reason", "cancelled_at"]
 
     def create(self, validated_data):
         booking = validated_data.pop("booking")
@@ -171,7 +177,6 @@ class BookingStatusField(serializers.ChoiceField):
         "open": "processing",
         "in_review": "processing",
         "accepted": "confirmed",
-        "completed": "confirmed",
     }
 
     def to_internal_value(self, data):
@@ -293,10 +298,20 @@ class BookingItemSerializerForBookinDetails(serializers.ModelSerializer):
     class Meta:
         model = BookingItem
         fields = "__all__"
-        read_only_fields = ["id", "booking", "tour_plan", "time_slot", "item_price"]
+        read_only_fields = ["id", "booking", "tour_plan", "time_slot", "item_price", "status", "cancelled_reason", "cancelled_at"]
 
 
 class BookingDetailsSerializer(serializers.ModelSerializer):
+    status_logs = serializers.SerializerMethodField()
+
+    def get_status_logs(self, obj):
+        from tour_plan.status_history import logs_for
+        return logs_for("booking", obj.pk)
+
+    def validate(self, attrs):
+        from tour_plan.status_history import validate_reason
+        return validate_reason(attrs)
+
     items = serializers.SerializerMethodField()
     email = serializers.EmailField(required=False, max_length=254)
     whatsapp = PhoneNumberField(required=False)
@@ -318,4 +333,4 @@ class BookingDetailsSerializer(serializers.ModelSerializer):
         return value.lower()
 
     def update(self, instance, validated_data):
-        return inventory.update_booking(instance, validated_data)
+        return inventory.update_booking(instance, validated_data, actor=self.context["request"].user)

@@ -21,7 +21,7 @@ class TourImageTests(APITestCase):
         media_settings.enable()
         self.addCleanup(media_settings.disable)
         self.client.force_authenticate(
-            User.objects.create_user(email="images@example.com", password="test-password")
+            User.objects.create(email="images@example.com", username="images@example.com", role="ADMIN")
         )
         self.tour = TourPlan.objects.create(
             title="Rome tour", description="A tour of Rome", price_adult="25.00"

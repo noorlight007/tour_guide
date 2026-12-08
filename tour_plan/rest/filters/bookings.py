@@ -8,7 +8,7 @@ class BookingFilter(django_filters.FilterSet):
         "open": "processing",
         "in_review": "processing",
         "accepted": "confirmed",
-        "completed": "confirmed",
+        "completed": "completed",
     }
     status = django_filters.ChoiceFilter(
         choices=[*Booking.STATUS_CHOICES, *((name, name) for name in legacy_statuses)],

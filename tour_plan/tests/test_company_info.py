@@ -57,15 +57,15 @@ class CompanyInfoTests(APITestCase):
             username="customer@example.com", email="customer@example.com", role="CUSTOMER"
         )
         admin = User.objects.create(
-            username="admin@example.com", email="admin@example.com", role="ADMIN"
+            username="admin@example.com", email="admin@example.com", role="ADMIN", scopes={}
         )
         staff = User.objects.create(
-            username="staff@example.com", email="staff@example.com", is_staff=True
+            username="staff@example.com", email="staff@example.com", is_staff=True, scopes={}
         )
         django_superuser = User.objects.create(
             username="django-superuser@example.com",
             email="django-superuser@example.com",
-            is_staff=True,
+            is_staff=True, scopes={},
             is_superuser=True,
         )
         for actor in (None, customer, admin, staff, django_superuser):

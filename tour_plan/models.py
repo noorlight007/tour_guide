@@ -147,6 +147,7 @@ class TimeSlot(models.Model):
     tour_date = models.ForeignKey(
         TourDate, on_delete=models.CASCADE, related_name="time_slots"
     )
+    sold_out = models.BooleanField(default=False)
     start_time = models.TimeField()
     end_time = models.TimeField(null=True, blank=True)
     available_adults = models.PositiveIntegerField(default=0)
@@ -226,6 +227,7 @@ class Booking(models.Model):
     STATUS_CHOICES = [
         ("processing", "Processing"),
         ("confirmed", "Confirmed"),
+        ("completed", "Completed"),
         ("cancelled", "Cancelled"),
     ]
 
@@ -267,6 +269,9 @@ class Booking(models.Model):
 
 
 class BookingItem(models.Model):
+    status = models.CharField(max_length=16, default="active", choices=[("active", "Active"), ("cancelled", "Cancelled")])
+    cancelled_reason = models.TextField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
     booking = models.ForeignKey(
         Booking, on_delete=models.CASCADE, related_name="booking_items"
     )
@@ -334,3 +339,18 @@ class Contact(models.Model):
 
 
 from .blog_models import Blog  # noqa: E402, F401
+
+
+class StatusLog(models.Model):
+    entity_type = models.CharField(max_length=16)
+    entity_id = models.PositiveIntegerField()
+    from_status = models.CharField(max_length=32, null=True)
+    to_status = models.CharField(max_length=32)
+    reason = models.TextField(null=True, blank=True)
+    actor_type = models.CharField(max_length=16, default="admin")
+    actor_name = models.CharField(max_length=255, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [models.Index(fields=['entity_type', 'entity_id'])]

@@ -1,3 +1,4 @@
+from tour_plan.permissions import PanelScope
 from django.shortcuts import get_object_or_404
 from rest_framework import filters
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
@@ -13,7 +14,7 @@ class BlogAccessMixin:
 
     def get_permissions(self):
         if self.request.method in SAFE_METHODS:
-            return [AllowAny()]
+            return [AllowAny(), PanelScope()]
         return [IsAdmin()]
 
     def get_queryset(self):

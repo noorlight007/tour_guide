@@ -1,3 +1,4 @@
+from tour_plan.permissions import TourPermission
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters
 from rest_framework.generics import (
@@ -30,9 +31,7 @@ class TourPlanListCreateAPIView(ListCreateAPIView):
     ]
 
     def get_permissions(self):
-        if self.request.method == "POST":
-            return [IsAuthenticated()]
-        return [AllowAny()]
+        return [TourPermission()]
 
 
 class TourPlanRetrieveUpdateDestroyAPIView(RetrieveUpdateDestroyAPIView):
@@ -40,18 +39,14 @@ class TourPlanRetrieveUpdateDestroyAPIView(RetrieveUpdateDestroyAPIView):
     queryset = TourPlan.objects.all()
 
     def get_permissions(self):
-        if self.request.method in ["PUT", "PATCH", "DELETE"]:
-            return [IsAuthenticated()]
-        return [AllowAny()]
+        return [TourPermission()]
 
 
 class RecomandedTourPlanListCreateAPIView(ListAPIView):
     serializer_class = TourPlanSerializer
 
     def get_permissions(self):
-        if self.request.method == "POST":
-            return [IsAuthenticated()]
-        return [AllowAny()]
+        return [TourPermission()]
 
     def get_queryset(self):
         tour_id = self.kwargs.get("tour_id")

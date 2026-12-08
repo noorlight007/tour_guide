@@ -117,7 +117,7 @@ class BookingInventoryTests(TestCase):
         self.assert_available(adults=16, children=19, infants=19, youth=18, student_eu=0)
 
     def test_new_booking_status_is_processing_even_when_client_sends_cancelled(self):
-        response = self.post_booking(self.booking_payload(status="cancelled"))
+        response = self.post_booking(self.booking_payload(status="cancelled", cancelled_reason="Requested cancellation"))
 
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["status"], "processing")
@@ -259,7 +259,7 @@ class BookingInventoryTests(TestCase):
         booking = self.create_booking(num_adults=4, num_youth=1)
         self.client.force_authenticate(user=self.admin)
         for _ in range(2):
-            response = self.patch_booking(booking, status="cancelled")
+            response = self.patch_booking(booking, status="cancelled", cancelled_reason="Requested cancellation")
             self.assertEqual(response.status_code, 200, response.data)
             self.assertEqual(response.data["status"], "cancelled")
             self.assert_available(adults=20, youth=20)
@@ -272,7 +272,7 @@ class BookingInventoryTests(TestCase):
     def test_reopening_without_capacity_keeps_booking_cancelled(self):
         booking = self.create_booking(num_adults=4)
         self.client.force_authenticate(user=self.admin)
-        response = self.patch_booking(booking, status="cancelled")
+        response = self.patch_booking(booking, status="cancelled", cancelled_reason="Requested cancellation")
         self.assertEqual(response.status_code, 200, response.data)
         TimeSlot.objects.filter(pk=self.slot.pk).update(available_adults=1)
 
@@ -288,7 +288,7 @@ class BookingInventoryTests(TestCase):
         self.client.force_authenticate(user=self.admin)
         for old, canonical in (
             ("accepted", "confirmed"), ("open", "processing"),
-            ("completed", "confirmed"), ("in_review", "processing"),
+            ("completed", "completed"), ("in_review", "processing"),
         ):
             response = self.patch_booking(booking, status=old)
             self.assertEqual(response.status_code, 200, response.data)
@@ -298,14 +298,14 @@ class BookingInventoryTests(TestCase):
     def test_status_filters_accept_canonical_and_previous_dashboard_values(self):
         bookings = {
             status: Booking.objects.create(status=status)
-            for status in ("processing", "confirmed", "cancelled")
+            for status in ("processing", "confirmed", "completed", "cancelled")
         }
         self.client.force_authenticate(user=self.admin)
         for value, canonical in (
             ("processing", "processing"), ("confirmed", "confirmed"),
             ("cancelled", "cancelled"), ("open", "processing"),
             ("in_review", "processing"), ("accepted", "confirmed"),
-            ("completed", "confirmed"),
+            ("completed", "completed"),
         ):
             with self.subTest(status=value):
                 response = self.client.get(reverse("booking-list-create"), {"status": value})
@@ -396,7 +396,7 @@ class BookingInventoryTests(TestCase):
         booking = self.create_booking(num_adults=3)
         item = booking.booking_items.get()
         self.client.force_authenticate(user=self.admin)
-        response = self.patch_booking(booking, status="cancelled")
+        response = self.patch_booking(booking, status="cancelled", cancelled_reason="Requested cancellation")
         self.assertEqual(response.status_code, 200, response.data)
 
         response = self.client.patch(
@@ -443,7 +443,7 @@ class BookingInventoryTests(TestCase):
 
     def test_anonymous_booking_edits_are_denied(self):
         booking = self.create_booking()
-        response = self.patch_booking(booking, status="cancelled")
+        response = self.patch_booking(booking, status="cancelled", cancelled_reason="Requested cancellation")
 
         self.assertIn(response.status_code, (401, 403), response.data)
         self.assert_available(adults=18)

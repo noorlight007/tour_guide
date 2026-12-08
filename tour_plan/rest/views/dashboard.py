@@ -36,13 +36,13 @@ class DashboardStatsAPIView(APIView):
                 "id",
                 filter=Q(status="cancelled"),
             ),
+            completed=Count("id", filter=Q(status="completed")),
             total=Count("id"),
         )
         # Keep existing dashboard consumers working while exposing canonical names.
         booking_stats.update(
             pending=booking_stats["processing"],
             accepted=booking_stats["confirmed"],
-            completed=booking_stats["confirmed"],
         )
         total_plan = TourPlan.objects.filter().count()
 

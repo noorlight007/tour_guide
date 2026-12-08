@@ -157,7 +157,7 @@ class DashboardStatusContractTests(APITestCase):
         )
         tour.refresh_from_db()
         for booking_status, count in (
-            ("confirmed", 2), ("confirmed", 1),
+            ("completed", 2), ("completed", 1),
             ("processing", 4), ("cancelled", 5),
         ):
             booking = Booking.objects.create(status=booking_status)
@@ -181,7 +181,7 @@ class DashboardStatusContractTests(APITestCase):
         response = self.client.get("/api/v1/tour/dashboard/")
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(response.data["bookings"], {
-            "processing": 1, "confirmed": 2, "cancelled": 1, "total": 4,
-            "pending": 1, "accepted": 2, "completed": 2,
+            "processing": 1, "confirmed": 0, "cancelled": 1, "total": 4,
+            "pending": 1, "accepted": 0, "completed": 2,
         })
         self.assertEqual(response.data["contacts"]["completed"], 1)

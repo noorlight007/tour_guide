@@ -41,6 +41,18 @@ class TourPlanSerializer(serializers.ModelSerializer):
             )
         } | {"duration_days": {"required": False, "allow_null": True}}
 
+    def validate_contact_person_whatsapp(self, value):
+        if value:
+            from phonenumber_field.phonenumber import PhoneNumber
+            from phonenumbers import NumberParseException
+            try:
+                number = PhoneNumber.from_string(value)
+            except NumberParseException:
+                raise serializers.ValidationError('Enter a valid international phone number.')
+            if not number.is_valid():
+                raise serializers.ValidationError('Enter a valid international phone number.')
+        return value
+
     def validate(self, attrs):
         errors = {}
         for field in ("duration_hours_min", "duration_hours_max"):

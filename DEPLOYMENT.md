@@ -283,3 +283,70 @@ Fill Company Info through Settings after deployment; the website's existing
 contacts and blog endpoints remain available. Blog POST accepts an explicit
 `slug` for restoring the old article URLs; no automatic slug replacement occurs
 when a valid explicit slug is provided.
+
+## Final December updates (core 0005 and tour_plan 0018)
+
+Build the new API image, back up the database, and apply migrations before
+serving the updated code:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.production.yml build web cart_expiry
+docker compose -f docker-compose.yml -f docker-compose.production.yml stop web cart_expiry
+docker compose -f docker-compose.yml -f docker-compose.production.yml run --rm --no-deps --entrypoint python web manage.py migrate --noinput
+docker compose -f docker-compose.yml -f docker-compose.production.yml up -d web cart_expiry
+```
+
+`core.0005_final_updates` adds nullable user scopes. Existing panel accounts keep
+null scopes and therefore retain owner access. `tour_plan.0018_final_updates`
+adds per-item cancellation metadata, slot `sold_out`, the genuine `completed`
+booking status, and status history. Existing item statuses start as `active`;
+parent bookings already cancelled continue to be treated as released inventory.
+
+This permission contract supersedes the earlier SUPER_ADMIN-only Company Info
+notes: panel accounts with null scopes are owners, irrespective of their admin
+role, and can manage users and Company Info. Customer accounts are never owners
+merely because their scopes are null. New admins without explicit scopes receive
+Read + Write for every topic. User responses expose effective `scopes` and
+`full_access`; scoped admins cannot access user management or company settings.
+Unknown scope topics/actions are discarded. Tour/date/time reads are also
+available to admins with bookings read access. Customer self-profile writes
+cannot change roles, staff flags, or scopes.
+
+New endpoints (retain `/api/v1` prefix):
+
+- `POST /tour/booking/<id>/cancel`: authenticated owner of that booking; body
+  `{"item_id": 31, "reason": "Change of plans"}`. A reason of 1–1000 characters,
+  free cancellation, an uncompleted booking, and a future Europe/Rome start
+  time are required. Only the selected active item is cancelled. Its stock is
+  returned once; remaining active items determine the booking total. Admin email
+  notification is scheduled after commit. Customer cancellation does not require
+  panel scopes.
+- `GET/PATCH/DELETE /tour/contacts/<id>` now supports detail history and deletion.
+  Booking/contact deletes require their topic's delete scope and remove the
+  associated status logs. Booking deletion returns only still-held inventory.
+- `POST /tour/plan/date/<tourId>/bulk`: tours write scope, inclusive date range
+  limited to 366 days and 48 HH:MM times, weekdays Sunday=0 through Saturday=6.
+  Existing slots are skipped unless overwrite is true. Overwrite sets remaining
+  inventory to the supplied values; it does not change existing reservation rows.
+
+Date and time PATCH accept `is_active`; time PATCH also accepts `sold_out`.
+Public lists omit paused rows but retain sold-out slots. Admin readers can see
+paused rows. Reservations and cart updates reject paused/sold-out availability;
+stock returns remain possible. Reopening a cancelled booking also checks current
+availability. Completed bookings keep inventory reserved and cannot be cancelled
+by customers.
+
+Booking history nests the tour and date/time information and item cancellation
+fields. Booking/contact detail responses include newest-first `status_logs`,
+with actor names captured at the time. Admin status changes to cancelled require
+`cancelled_reason`; unchanged statuses do not create extra log entries. Booking
+completion statistics and completed income now use the real `completed` status.
+Contact statuses remain `open`, `in_review`, `completed`, `cancelled`; `pending`
+was not added because it is outside the stated City Rome contract.
+
+Optional tour contacts and empty tour lists are supported. Supplied contact
+email and WhatsApp values are validated. No duration data is invented: enter the
+actual minimum/maximum hours for each tour through the dashboard. Iconic Rome
+needs no changes. After deploying to staging, check each final-update screen
+against this API before production rollout; staging was not provided for this
+implementation task.

@@ -13,7 +13,7 @@ from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
-from tour_plan.models import Booking, BookingItem, CartItem, TimeSlot
+from tour_plan.models import Booking, BookingItem, CartItem, TimeSlot, TourDate
 
 TICKET_CATEGORIES = ("adults", "children", "infants", "youth")
 TICKET_LABELS = {"adults": "adult", "children": "child", "infants": "infant", "youth": "youth"}
@@ -43,6 +43,8 @@ def validate_counts(data, instance=None):
 
 def _locked_slots(ids):
     ids = set(ids)
+    date_ids = TimeSlot.objects.filter(pk__in=ids).values_list("tour_date_id", flat=True)
+    list(TourDate.objects.select_for_update().filter(pk__in=date_ids).order_by("pk"))
     slots = {
         slot.pk: slot
         for slot in TimeSlot.objects.select_for_update(of=("self",)).select_related("tour_date").filter(
@@ -58,6 +60,8 @@ def _adjust(slots, deltas):
     """Positive deltas reserve tickets; negative deltas return them."""
     for slot_id in sorted(deltas):
         slot = slots[slot_id]
+        if any(count > 0 for count in deltas[slot_id].values()):
+            check_available(slot)
         for category, count in deltas[slot_id].items():
             available = getattr(slot, f"available_{category}")
             if count > available:
@@ -79,7 +83,13 @@ def _add_delta(deltas, item, multiplier=1):
         deltas[item.time_slot_id][category] += getattr(item, f"num_{category}") * multiplier
 
 
+def check_available(slot):
+    if not slot.is_active or not slot.tour_date.is_active or slot.sold_out:
+        raise ValidationError({"time_slot": ["This time is no longer available."]})
+
+
 def _check_tour(data, slot):
+    check_available(slot)
     if data["tour_plan"].pk != slot.tour_date.tour_plan_id:
         raise ValidationError({"time_slot": ["This time slot belongs to a different tour."]})
 
@@ -139,6 +149,7 @@ def update_cart_item(instance, data):
         for field in ("tour_plan", "time_slot"):
             if field in data and data[field].pk != getattr(item, f"{field}_id"):
                 raise ValidationError({field: ["Remove the cart item before choosing a different tour or time."]})
+        check_available(slots[item.time_slot_id])
         validate_counts(data, item)
         old_counts = _counts({}, item) if item.inventory_reserved else dict.fromkeys(TICKET_CATEGORIES, 0)
         new_counts = _counts(data, item)
@@ -160,7 +171,7 @@ def delete_cart_item(instance):
 
 
 def _recalculate_total(booking):
-    booking.total_price = booking.booking_items.aggregate(total=Sum("item_price"))["total"] or Decimal("0")
+    booking.total_price = booking.booking_items.filter(status="active").aggregate(total=Sum("item_price"))["total"] or Decimal("0")
     booking.save(update_fields=["total_price", "updated_at"])
     return booking
 
@@ -247,7 +258,7 @@ def update_booking_item(instance, data):
             if field in data and data[field].pk != getattr(item, f"{field}_id"):
                 raise ValidationError({field: ["An existing booking item cannot be moved."]})
         validate_counts(data, item)
-        if booking.status != "cancelled":
+        if booking.status != "cancelled" and item.status == "active":
             new_counts, old_counts = _counts(data, item), _counts({}, item)
             _adjust(slots, {item.time_slot_id: {
                 category: new_counts[category] - old_counts[category]
@@ -268,7 +279,7 @@ def delete_booking_item(instance):
         item = BookingItem.objects.select_for_update().filter(pk=instance.pk).first()
         if item is None:
             return
-        if booking.status != "cancelled":
+        if booking.status != "cancelled" and item.status == "active":
             deltas = _deltas()
             _add_delta(deltas, item, -1)
             _adjust(slots, deltas)
@@ -276,21 +287,25 @@ def delete_booking_item(instance):
         _recalculate_total(booking)
 
 
-def update_booking(instance, data):
+def update_booking(instance, data, actor=None):
     with transaction.atomic():
         booking = Booking.objects.select_for_update().get(pk=instance.pk)
+        old_status = booking.status
         new_status = data.get("status", booking.status)
         if (new_status == "cancelled") != (booking.status == "cancelled"):
             initial = list(booking.booking_items.values_list("time_slot_id", flat=True))
             slots = _locked_slots(initial)
             deltas = _deltas()
-            for item in booking.booking_items.select_for_update().order_by("pk"):
+            for item in booking.booking_items.select_for_update().filter(status="active").order_by("pk"):
                 _add_delta(deltas, item, -1 if new_status == "cancelled" else 1)
             _adjust(slots, deltas)
         for field, value in data.items():
             if field not in ("total_price", "user", "guest_user"):
                 setattr(booking, field, value)
         booking.save()
+        if new_status != old_status:
+            from tour_plan.status_history import record_status
+            record_status('booking', booking.pk, old_status, new_status, data.get('cancelled_reason'), actor)
         return booking
 
 
@@ -300,7 +315,9 @@ def delete_booking(instance):
         slots = _locked_slots(booking.booking_items.values_list("time_slot_id", flat=True))
         if booking.status != "cancelled":
             deltas = _deltas()
-            for item in booking.booking_items.select_for_update().order_by("pk"):
+            for item in booking.booking_items.select_for_update().filter(status="active").order_by("pk"):
                 _add_delta(deltas, item, -1)
             _adjust(slots, deltas)
+        from tour_plan.models import StatusLog
+        StatusLog.objects.filter(entity_type="booking", entity_id=booking.pk).delete()
         booking.delete()

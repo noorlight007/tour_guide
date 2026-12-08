@@ -1,3 +1,5 @@
+from core.scopes import panel_user
+from tour_plan.permissions import TourPermission
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
@@ -9,13 +11,12 @@ class TimeSlotListCreateAPIView(ListCreateAPIView):
     serializer_class = TimeSlotSerializer
 
     def get_permissions(self):
-        if self.request.method == "POST":
-            return [IsAuthenticated()]
-        return [AllowAny()]
+        return [TourPermission()]
 
     def get_queryset(self):
         tour_date_id = self.kwargs.get("tour_date_id")
-        return TimeSlot.objects.filter(tour_date_id=tour_date_id)
+        query = TimeSlot.objects.filter(tour_date_id=tour_date_id)
+        return query if panel_user(self.request.user) else query.filter(is_active=True, tour_date__is_active=True)
 
     def perform_create(self, serializer):
         tour_date_id = self.kwargs.get("tour_date_id")
@@ -27,10 +28,9 @@ class TimeSlotRetrieveUpdateDestroyAPIView(RetrieveUpdateDestroyAPIView):
     serializer_class = TimeSlotSerializer
 
     def get_permissions(self):
-        if self.request.method in ["PUT", "PATCH", "DELETE"]:
-            return [IsAuthenticated()]
-        return [AllowAny()]
+        return [TourPermission()]
 
     def get_queryset(self):
         tour_date_id = self.kwargs.get("tour_date_id")
-        return TimeSlot.objects.filter(tour_date_id=tour_date_id)
+        query = TimeSlot.objects.filter(tour_date_id=tour_date_id)
+        return query if panel_user(self.request.user) else query.filter(is_active=True, tour_date__is_active=True)

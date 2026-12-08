@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class User(AbstractUser):
+    scopes = models.JSONField(null=True, blank=True, default=None)
     email = models.EmailField(unique=True)
     password = models.CharField(max_length=128, null=True, blank=True, editable=False)
     phone = PhoneNumberField(

@@ -11,10 +11,9 @@ class UserListCreateApiView(ListCreateAPIView):
     permission_classes = [IsSuperUser]
 
     def get_queryset(self):
-        queryset = User.objects.filter(role=UserRole.ADMIN)
-        queryset = list(queryset)
-        queryset.append(self.request.user)
-        return queryset
+        from django.db.models import Q
+        return User.objects.filter(Q(role=UserRole.ADMIN) | Q(pk=self.request.user.pk)).distinct()
+
 
 
 class UserDetailsApiVew(RetrieveUpdateDestroyAPIView):

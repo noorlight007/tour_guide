@@ -1,55 +1,52 @@
 from rest_framework import serializers
-
 from core.models import User
+from core.scopes import clean_scopes, effective_scopes, owner, TOPICS
 
 
-class UserSerializer(serializers.ModelSerializer):
-    first_name = serializers.CharField()
-    last_name = serializers.CharField()
-    email = serializers.CharField()
-    phone = serializers.CharField(required=False)
-    password = serializers.CharField()
+class ScopeRepresentationMixin:
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data['scopes'] = effective_scopes(instance)
+        data['full_access'] = owner(instance)
+        return data
+
+
+class UserSerializer(ScopeRepresentationMixin, serializers.ModelSerializer):
+    password = serializers.CharField(write_only=True, required=False)
+    scopes = serializers.JSONField(required=False, allow_null=True)
 
     class Meta:
         model = User
-        fields = ["id", "first_name", "last_name", "email", "phone", "password", "role"]
+        fields = ['id', 'first_name', 'last_name', 'email', 'phone', 'password', 'role', 'scopes']
 
-    def validate_email(self, data):
-        email = data.lower()
-        if User.objects.filter(email=email).exists():
-            raise serializers.ValidationError("User with email already exists!")
-        return data
+    def validate_email(self, value):
+        query = User.objects.filter(email__iexact=value)
+        if self.instance:
+            query = query.exclude(pk=self.instance.pk)
+        if query.exists():
+            raise serializers.ValidationError('User with email already exists!')
+        return value.lower()
 
-    def validate_phone(self, data):
-        phone = data
-        if User.objects.filter(phone=phone).exists():
-            raise serializers.ValidationError("User with phone already exists!")
-        return data
+    def validate_scopes(self, value):
+        return clean_scopes(value)
 
-    def create(self, validated_data, *args, **kwargs):
-        email = validated_data["email"].lower()
-        phone = validated_data.get("phone", None)
-        first_name = validated_data["first_name"]
-        last_name = validated_data["last_name"]
-        password = validated_data["password"]
-        role = validated_data["role"]
+    def validate(self, attrs):
+        if self.instance is None and not attrs.get('password'):
+            raise serializers.ValidationError({'password': ['This field is required.']})
+        return attrs
 
-        user = User.objects.create(
-            email=email,
-            username=email,
-            phone=phone,
-            first_name=first_name,
-            last_name=last_name,
-            role=role,
-            is_active=True,
-        )
+    def create(self, validated_data):
+        password = validated_data.pop('password')
+        validated_data['role'] = 'ADMIN'
+        validated_data.setdefault('scopes', {t: ['read', 'write'] for t in TOPICS})
+        user = User(username=validated_data['email'], **validated_data)
         user.set_password(password)
         user.save()
         return user
 
     def update(self, instance, validated_data):
-        password = validated_data.pop("password", None)
+        password = validated_data.pop('password', None)
+        validated_data.pop('role', None)
         if password:
             instance.set_password(password)
-            instance.save()
         return super().update(instance, validated_data)

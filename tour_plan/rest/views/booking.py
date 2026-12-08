@@ -1,3 +1,4 @@
+from tour_plan.permissions import PanelScope
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
@@ -23,8 +24,8 @@ class BookingListCreateAPIView(ListCreateAPIView):
 
     def get_permissions(self):
         if self.request.method == "POST":
-            return [AllowAny()]
-        return [IsAuthenticated()]
+            return [AllowAny(), PanelScope()]
+        return [IsAuthenticated(), PanelScope()]
 
     def get_queryset(self):
         if IsAdmin().has_permission(self.request, self):
@@ -39,7 +40,7 @@ class BookingRetrieveUpdateDestroyAPIView(RetrieveUpdateDestroyAPIView):
     def get_permissions(self):
         if self.request.method in ["PUT", "PATCH", "DELETE"]:
             return [IsAdmin()]
-        return [IsAuthenticated()]
+        return [IsAuthenticated(), PanelScope()]
 
     def get_queryset(self):
         if IsAdmin().has_permission(self.request, self):
@@ -69,3 +70,37 @@ class BookingItemDetails(RetrieveUpdateDestroyAPIView):
 
     def perform_destroy(self, instance):
         inventory.delete_booking_item(instance)
+
+
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework import serializers
+
+
+class CancelBookingSerializer(serializers.Serializer):
+    item_id = serializers.IntegerField(required=False, allow_null=True)
+    reason = serializers.CharField(required=False, allow_blank=True, allow_null=True, trim_whitespace=True)
+
+    def validate(self, attrs):
+        if not attrs.get('reason'):
+            raise serializers.ValidationError({'reason': ['Please tell us why you are cancelling.']})
+        if len(attrs['reason']) > 1000:
+            raise serializers.ValidationError({'reason': ['Please keep the reason under 1000 characters.']})
+        if not attrs.get('item_id'):
+            raise serializers.ValidationError({'item_id': ['Choose the tour to cancel.']})
+        return attrs
+
+
+class BookingCancelAPIView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, id):
+        from django.shortcuts import get_object_or_404
+        from tour_plan.cancellation import cancel_item
+        from rest_framework.exceptions import NotFound
+        if not Booking.objects.filter(pk=id, user=request.user).exists():
+            raise NotFound()
+        serializer = CancelBookingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        booking = cancel_item(id, request.user, **serializer.validated_data)
+        return Response(BookingDetailsSerializer(booking, context={'request': request}).data)

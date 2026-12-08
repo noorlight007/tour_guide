@@ -1,3 +1,4 @@
+from tour_plan.permissions import TourPermission
 from rest_framework.generics import ListCreateAPIView, RetrieveUpdateDestroyAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
@@ -11,9 +12,7 @@ class NoticeListCreateAPIView(ListCreateAPIView):
     queryset = Notice.objects.filter()
 
     def get_permissions(self):
-        if self.request.method == "POST":
-            return [IsAuthenticated(), IsAdmin()]
-        return [AllowAny()]
+        return [TourPermission()]
 
 
 class NoticeDetailAPIView(RetrieveUpdateDestroyAPIView):
@@ -22,6 +21,4 @@ class NoticeDetailAPIView(RetrieveUpdateDestroyAPIView):
     lookup_field = "id"
 
     def get_permissions(self):
-        if self.request.method in ["PUT", "PATCH"]:
-            return [IsAuthenticated(), IsAdmin()]
-        return [AllowAny()]
+        return [TourPermission()]
